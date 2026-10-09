@@ -15,6 +15,17 @@ namespace HealthDataExportTools.Services;
 /// </summary>
 public sealed class ExportPipeline
 {
+    private const string OutputFileNamePrefix = "health-export-";
+    private const string OutputTimestampFormat = "yyyyMMdd-HHmmss";
+    private const string JsonFileExtension = ".json";
+
+    private const string SleepKey = "Sleep";
+    private const string HeartRateKey = "HeartRate";
+    private const string SpO2Key = "SpO2";
+    private const string StepsKey = "Steps";
+    private const string ActivityKey = "Activity";
+    private const string MetricsKey = "Metrics";
+
     private readonly ILogger<ExportPipeline> _logger;
     private readonly DataValidator _validator;
     private readonly ExportService _exportService;
@@ -73,9 +84,9 @@ public sealed class ExportPipeline
             // Step 3: Export
             Directory.CreateDirectory(outputDirectory);
             var outputPath = Path.Combine(outputDirectory,
-                $"health-export-{DateTime.UtcNow:yyyyMMdd-HHmmss}");
+                $"{OutputFileNamePrefix}{DateTime.UtcNow.ToString(OutputTimestampFormat)}");
 
-            await _exportService.ExportToJsonAsync(collection, outputPath + ".json")
+            await _exportService.ExportToJsonAsync(collection, outputPath + JsonFileExtension)
                 .ConfigureAwait(false);
 
             result.OutputPath = outputPath;
@@ -136,12 +147,12 @@ public sealed class ExportPipeline
 
         return new Dictionary<string, int>
         {
-            ["Sleep"] = collection.SleepRecords.Count,
-            ["HeartRate"] = collection.HeartRateRecords.Count,
-            ["SpO2"] = collection.SpO2Records.Count,
-            ["Steps"] = collection.StepsRecords.Count,
-            ["Activity"] = collection.ActivityRecords.Count,
-            ["Metrics"] = collection.Metrics.Count
+            [SleepKey] = collection.SleepRecords.Count,
+            [HeartRateKey] = collection.HeartRateRecords.Count,
+            [SpO2Key] = collection.SpO2Records.Count,
+            [StepsKey] = collection.StepsRecords.Count,
+            [ActivityKey] = collection.ActivityRecords.Count,
+            [MetricsKey] = collection.Metrics.Count
         };
     }
 }
