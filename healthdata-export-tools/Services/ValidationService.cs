@@ -15,6 +15,11 @@ namespace HealthDataExportTools.Services;
 /// </summary>
 public sealed class ValidationService : IValidationService
 {
+    private const int MinBound = 0;
+    private const int MaxPercentage = 100;
+    private const int MaxCaloriesBurned = 100_000;
+    private const int MaxElevationGainMeters = 9_000;
+
     /// <summary>
     /// Validate a sleep data record
     /// </summary>
@@ -50,7 +55,7 @@ public sealed class ValidationService : IValidationService
         if (data.Score.HasValue)
         {
             if (!ValidationHelper.IsValidPercentage(data.Score.Value))
-                result.AddError("Score must be between 0 and 100");
+                result.AddError($"Score must be between {MinBound} and {MaxPercentage}");
         }
 
         if (!data.IsValid())
@@ -104,13 +109,13 @@ public sealed class ValidationService : IValidationService
             result.AddError("RecordDate cannot be in the future");
 
         if (!ValidationHelper.IsValidSpO2(data.MinimumPercentage))
-            result.AddError("MinimumPercentage must be between 0 and 100");
+            result.AddError($"MinimumPercentage must be between {MinBound} and {MaxPercentage}");
 
         if (!ValidationHelper.IsValidSpO2(data.MaximumPercentage))
-            result.AddError("MaximumPercentage must be between 0 and 100");
+            result.AddError($"MaximumPercentage must be between {MinBound} and {MaxPercentage}");
 
         if (!ValidationHelper.IsValidSpO2(data.AveragePercentage))
-            result.AddError("AveragePercentage must be between 0 and 100");
+            result.AddError($"AveragePercentage must be between {MinBound} and {MaxPercentage}");
 
         if (data.MinimumPercentage > data.MaximumPercentage)
             result.AddError("MinimumPercentage cannot be greater than MaximumPercentage");
@@ -118,7 +123,7 @@ public sealed class ValidationService : IValidationService
         if (data.RestingPercentage.HasValue)
         {
             if (!ValidationHelper.IsValidSpO2(data.RestingPercentage.Value))
-                result.AddError("RestingPercentage must be between 0 and 100");
+                result.AddError($"RestingPercentage must be between {MinBound} and {MaxPercentage}");
         }
 
         if (!data.IsValid())
@@ -145,7 +150,7 @@ public sealed class ValidationService : IValidationService
             result.AddError("DistanceKm must be a valid non-negative number");
 
         if (!ValidationHelper.IsValidCalories(data.CaloriesBurned))
-            result.AddError("CaloriesBurned must be between 0 and 100000");
+            result.AddError($"CaloriesBurned must be between {MinBound} and {MaxCaloriesBurned}");
 
         if (data.DailyGoal < 0)
             result.AddError("DailyGoal must be non-negative");
@@ -183,7 +188,7 @@ public sealed class ValidationService : IValidationService
             result.AddError("DistanceKm must be a valid non-negative number");
 
         if (!ValidationHelper.IsValidCalories(data.CaloriesBurned))
-            result.AddError("CaloriesBurned must be between 0 and 100000");
+            result.AddError($"CaloriesBurned must be between {MinBound} and {MaxCaloriesBurned}");
 
         if (data.AverageHeartRate.HasValue && !ValidationHelper.IsValidHeartRate(data.AverageHeartRate.Value))
             result.AddError("AverageHeartRate is out of valid range");
@@ -196,7 +201,7 @@ public sealed class ValidationService : IValidationService
             result.AddError("AverageHeartRate cannot be greater than MaximumHeartRate");
 
         if (data.ElevationGainMeters.HasValue && !ValidationHelper.IsValidElevation(data.ElevationGainMeters.Value))
-            result.AddError("ElevationGainMeters must be between 0 and 9000");
+            result.AddError($"ElevationGainMeters must be between {MinBound} and {MaxElevationGainMeters}");
 
         if (!data.IsValid())
             result.AddError("Activity data failed internal validation");
