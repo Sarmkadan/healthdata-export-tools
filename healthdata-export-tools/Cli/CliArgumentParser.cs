@@ -18,6 +18,10 @@ public sealed class CliArgumentParser
     private readonly CliOptions _options;
     private readonly List<string> _validationErrors;
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CliArgumentParser"/> class
+    /// with default options and the built-in argument map.
+    /// </summary>
     public CliArgumentParser()
     {
         _options = new CliOptions();
