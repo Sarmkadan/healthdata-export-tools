@@ -36,6 +36,8 @@ public sealed class RateLimiter
     /// </summary>
     public bool TryAcquire(string identifier, int tokensRequired = 1)
     {
+        ArgumentNullException.ThrowIfNull(identifier);
+
         if (string.IsNullOrEmpty(identifier))
             return false;
 
@@ -84,6 +86,8 @@ public sealed class RateLimiter
     /// </summary>
     public async Task AcquireAsync(string identifier, int tokensRequired = 1, TimeSpan? maxWait = null)
     {
+        ArgumentNullException.ThrowIfNull(identifier);
+
         maxWait ??= TimeSpan.FromSeconds(30);
         var deadline = DateTime.UtcNow.Add(maxWait.Value);
 
@@ -103,6 +107,8 @@ public sealed class RateLimiter
     /// </summary>
     public RateLimitStatus GetStatus(string identifier)
     {
+        ArgumentNullException.ThrowIfNull(identifier);
+
         _bucketsLock.EnterReadLock();
         try
         {
@@ -139,6 +145,8 @@ public sealed class RateLimiter
     /// </summary>
     public void Reset(string identifier)
     {
+        ArgumentNullException.ThrowIfNull(identifier);
+
         _bucketsLock.EnterWriteLock();
         try
         {
