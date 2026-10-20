@@ -23,6 +23,21 @@ public sealed class CacheService
     private const string AnalyticsKeyPrefix = "analytics_";
     private const string ParseResultKeyPrefix = "parse_result_";
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CacheService"/> class.
+    /// </summary>
+    /// <param name="cacheProvider">The underlying cache provider implementation.</param>
+    /// <param name="logger">Logger for cache operation diagnostics.</param>
+    /// <param name="defaultTtl">
+    /// Optional default time-to-live for cached entries. Must be positive when specified.
+    /// Defaults to one hour when <see langword="null"/>.
+    /// </param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="cacheProvider"/> or <paramref name="logger"/> is <see langword="null"/>.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="defaultTtl"/> is zero or negative.
+    /// </exception>
     public CacheService(
         ICacheProvider cacheProvider,
         ILogger<CacheService> logger,
