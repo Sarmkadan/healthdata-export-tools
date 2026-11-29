@@ -6,6 +6,7 @@
 
 using HealthDataExportTools.Domain.Enums;
 using HealthDataExportTools.Domain.Models;
+using HealthDataExportTools.Exporters;
 using HealthDataExportTools.Services;
 using HealthDataExportTools.Configuration;
 
@@ -167,6 +168,7 @@ public sealed class CommandHandler
 
         // Build a typed collection from the flat record list for use by ExportService
         var collection = BuildCollection(records);
+        var writtenFiles = new List<string>();
 
         foreach (var format in formats)
         {
@@ -205,11 +207,84 @@ public sealed class CommandHandler
                 _logger.LogInformation("JSON Lines export complete: {OutputPath}", options.OutputPath);
                 break;
                 }
+
+                writtenFiles.AddRange(ExpectedFilesForFormat(format, collection, options.OutputPath));
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to export to {Format} format", format);
             }
+        }
+
+        await WriteManifestAsync(collection, options.OutputPath, writtenFiles).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// List the files a successful export of <paramref name="format"/> leaves in
+    /// <paramref name="outputDirectory"/>, mirroring the file names used by the exporters.
+    /// </summary>
+    /// <param name="format">Lowercase format name as used by the CLI (json, csv, html, jsonl, sqlite).</param>
+    /// <param name="collection">The collection that was exported.</param>
+    /// <param name="outputDirectory">Directory the export wrote into.</param>
+    /// <returns>Full paths of the files produced for the format; empty when the format writes no files.</returns>
+    private static IEnumerable<string> ExpectedFilesForFormat(string format, HealthDataCollection collection, string outputDirectory)
+    {
+        (int Count, string FileName)[] candidates = format switch
+        {
+            "json" => new[]
+            {
+                (collection.SleepRecords.Count, "sleep.json"),
+                (collection.HeartRateRecords.Count, "heart_rate.json"),
+                (collection.SpO2Records.Count, "spo2.json"),
+                (collection.StepsRecords.Count, "steps.json"),
+            },
+            "csv" => new[]
+            {
+                (collection.SleepRecords.Count, "sleep.csv"),
+                (collection.HeartRateRecords.Count, "heart_rate.csv"),
+                (collection.StepsRecords.Count, "steps.csv"),
+            },
+            "html" => new[] { (1, "charts.html") },
+            "jsonl" => new[] { (1, "health_data.jsonl") },
+            _ => Array.Empty<(int Count, string FileName)>(),
+        };
+
+        return candidates
+            .Where(candidate => candidate.Count > 0)
+            .Select(candidate => Path.Combine(outputDirectory, candidate.FileName));
+    }
+
+    /// <summary>
+    /// Write the sidecar manifest.json describing the files produced by this export run.
+    /// Failures are logged rather than thrown so that a manifest problem does not hide successful exports.
+    /// </summary>
+    /// <param name="collection">The collection that was exported.</param>
+    /// <param name="outputDirectory">Directory the export wrote into; the manifest is written here.</param>
+    /// <param name="files">Full paths of the files produced by the export run.</param>
+    private async Task WriteManifestAsync(HealthDataCollection collection, string outputDirectory, IReadOnlyCollection<string> files)
+    {
+        ArgumentNullException.ThrowIfNull(collection);
+        ArgumentException.ThrowIfNullOrEmpty(outputDirectory);
+        ArgumentNullException.ThrowIfNull(files);
+
+        if (files.Count == 0)
+            return;
+
+        try
+        {
+            var manifest = await new ExportManifestWriter()
+                .WriteAsync(collection, outputDirectory, files)
+                .ConfigureAwait(false);
+
+            _logger.LogInformation(
+                "Export manifest written to {ManifestPath} ({FileCount} file(s), {RecordCount} record(s))",
+                Path.Combine(outputDirectory, ExportManifestWriter.ManifestFileName),
+                manifest.Files.Count,
+                manifest.TotalRecordCount);
+        }
+        catch (Exception ex) when (ex is ExportException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex, "Failed to write export manifest to {OutputPath}", outputDirectory);
         }
     }
 

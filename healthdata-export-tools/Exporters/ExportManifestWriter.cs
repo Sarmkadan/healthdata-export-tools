@@ -59,6 +59,11 @@ public sealed class ExportManifestWriter
         WriteIndented = true,
     };
 
+    private static readonly char[] PathSeparators = ['/', '\\'];
+
+    private static readonly StringComparison PathComparison =
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
     /// <summary>
     /// Build a manifest describing <paramref name="exportedFilePaths"/> and the records in
     /// <paramref name="collection"/>, then write it as "manifest.json" inside <paramref name="outputDirectory"/>.
@@ -69,7 +74,7 @@ public sealed class ExportManifestWriter
     /// <param name="cancellationToken">Cancellation token for the operation.</param>
     /// <returns>The manifest that was written.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="collection"/> or <paramref name="exportedFilePaths"/> is null.</exception>
-    /// <exception cref="ArgumentException">Thrown when <paramref name="outputDirectory"/> is null or whitespace, or <paramref name="exportedFilePaths"/> is empty.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="outputDirectory"/> is null or whitespace, <paramref name="exportedFilePaths"/> is empty, or an exported file does not reside directly inside <paramref name="outputDirectory"/>.</exception>
     /// <exception cref="ExportException">Thrown when the manifest cannot be written due to an I/O or access error.</exception>
     public async Task<ExportManifest> WriteAsync(
         HealthDataCollection collection,
@@ -82,6 +87,16 @@ public sealed class ExportManifestWriter
         ArgumentNullException.ThrowIfNull(exportedFilePaths);
         if (exportedFilePaths.Count == 0)
             throw new ArgumentException("At least one exported file path must be provided.", nameof(exportedFilePaths));
+
+        // Verification resolves entries relative to the manifest directory, so every file must live there.
+        var normalizedOutput = NormalizeDirectory(outputDirectory);
+        foreach (var filePath in exportedFilePaths)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+            var fileDirectory = Path.GetDirectoryName(Path.GetFullPath(filePath));
+            if (fileDirectory is null || !string.Equals(Path.TrimEndingDirectorySeparator(fileDirectory), normalizedOutput, PathComparison))
+                throw new ArgumentException($"Exported file must reside directly inside the output directory: {filePath}", nameof(exportedFilePaths));
+        }
 
         var manifest = new ExportManifest
         {
@@ -162,6 +177,16 @@ public sealed class ExportManifestWriter
         foreach (var expected in manifest.Files)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // The manifest may come from another party; never let an entry escape the manifest directory.
+            if (!IsPlainFileName(expected.FileName))
+            {
+                result.Mismatches.Add(new ExportManifestMismatch(
+                    expected.FileName,
+                    "Manifest entry is not a plain file name in the manifest directory"));
+                continue;
+            }
+
             var filePath = Path.Combine(manifestDirectory, expected.FileName);
 
             if (!File.Exists(filePath))
@@ -196,6 +221,23 @@ public sealed class ExportManifestWriter
 
         return result;
     }
+
+    /// <summary>
+    /// Normalize a directory path for comparison: absolute, without a trailing separator.
+    /// </summary>
+    private static string NormalizeDirectory(string directory) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+
+    /// <summary>
+    /// Determine whether a manifest entry name is a bare file name with no directory components.
+    /// </summary>
+    /// <param name="fileName">The file name recorded in the manifest.</param>
+    /// <returns>True when the name contains no separators, is not "." or "..", and is not rooted.</returns>
+    private static bool IsPlainFileName(string fileName) =>
+        fileName is { Length: > 0 } &&
+        fileName is not ("." or "..") &&
+        fileName.IndexOfAny(PathSeparators) < 0 &&
+        !Path.IsPathRooted(fileName);
 
     /// <summary>
     /// Compute a checksum-bearing manifest entry for a single file on disk.
