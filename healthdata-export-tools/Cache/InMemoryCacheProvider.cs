@@ -111,10 +111,11 @@ public sealed class InMemoryCacheProvider : ICacheProvider
             try
             {
                 // Try to get from cache first (check after acquiring lock to avoid race)
-                var cachedValue = await GetAsync<T>(key).ConfigureAwait(false);
-                if (cachedValue is not null)
+                // Use TryGetValue: for value types GetAsync returns default (never null), which looked like a hit
+                if (_cache.TryGetValue(key, out var existing) && !existing.IsExpired)
                 {
-                    return cachedValue;
+                    await GetAsync<T>(key).ConfigureAwait(false); // update stats
+                    return (T)existing.Value!;
                 }
 
                 // Cache miss - compute the value
