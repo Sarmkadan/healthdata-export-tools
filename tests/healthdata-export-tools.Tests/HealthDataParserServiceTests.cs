@@ -37,7 +37,8 @@ public sealed class HealthDataParserServiceTests
         _mockValidationService.ValidateHeartRateData(Arg.Any<HeartRateData>()).Returns(new HealthDataExportTools.Services.ValidationResult());
         _mockValidationService.ValidateSpO2Data(Arg.Any<SpO2Data>()).Returns(new HealthDataExportTools.Services.ValidationResult());
         _mockValidationService.ValidateStepsData(Arg.Any<StepsData>()).Returns(new HealthDataExportTools.Services.ValidationResult());
-        
+        _mockValidationService.ValidateActivityData(Arg.Any<ActivityData>()).Returns(new HealthDataExportTools.Services.ValidationResult());
+
         _parserService = new HealthDataParserService(_mockValidationService);
     }
 
@@ -226,6 +227,194 @@ public sealed class HealthDataParserServiceTests
         collection.HeartRateRecords.Should().BeEmpty();
         collection.SpO2Records.Should().BeEmpty();
         collection.StepsRecords.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Tests that a sleep quality supplied as a JSON number is parsed like its numeric string form.
+    /// Verifies that <c>"quality": 3</c> maps to <see cref="SleepQuality.Good"/>.
+    /// </summary>
+    /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
+    [Fact]
+    public async Task ParseJsonAsync_ShouldParseNumericSleepQuality()
+    {
+        // Arrange
+        var jsonContent = @"
+        {
+            ""sleep"": [
+                {
+                    ""recordDate"": ""2024-01-01T00:00:00Z"",
+                    ""deviceId"": ""device1"",
+                    ""sleepStart"": ""2024-01-01T22:00:00Z"",
+                    ""sleepEnd"": ""2024-01-02T06:00:00Z"",
+                    ""durationMinutes"": 480,
+                    ""deepSleepMinutes"": 90,
+                    ""lightSleepMinutes"": 270,
+                    ""remSleepMinutes"": 60,
+                    ""awakeMinutes"": 60,
+                    ""quality"": 3
+                }
+            ]
+        }";
+
+        // Act
+        var collection = await _parserService.ParseJsonAsync(jsonContent).ConfigureAwait(false);
+
+        // Assert
+        collection.SleepRecords.Should().HaveCount(1);
+        collection.SleepRecords.First().Quality.Should().Be(SleepQuality.Good);
+    }
+
+    /// <summary>
+    /// Tests that an undefined numeric sleep quality is ignored rather than cast to an invalid enum value.
+    /// Verifies that <c>"quality": 99</c> keeps the <see cref="SleepData.Quality"/> default and the record is still kept.
+    /// </summary>
+    /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
+    [Fact]
+    public async Task ParseJsonAsync_ShouldIgnoreUndefinedNumericSleepQuality()
+    {
+        // Arrange
+        var jsonContent = @"
+        {
+            ""sleep"": [
+                {
+                    ""recordDate"": ""2024-01-01T00:00:00Z"",
+                    ""deviceId"": ""device1"",
+                    ""sleepStart"": ""2024-01-01T22:00:00Z"",
+                    ""sleepEnd"": ""2024-01-02T06:00:00Z"",
+                    ""durationMinutes"": 480,
+                    ""deepSleepMinutes"": 90,
+                    ""lightSleepMinutes"": 270,
+                    ""remSleepMinutes"": 60,
+                    ""awakeMinutes"": 60,
+                    ""quality"": 99
+                }
+            ]
+        }";
+
+        // Act
+        var collection = await _parserService.ParseJsonAsync(jsonContent).ConfigureAwait(false);
+
+        // Assert
+        collection.SleepRecords.Should().HaveCount(1);
+        collection.SleepRecords.First().Quality.Should().Be(SleepQuality.Average);
+    }
+
+    /// <summary>
+    /// Tests that optional properties present as JSON null are treated as absent instead of aborting the file.
+    /// Verifies that null optional values leave their nullable properties unset and non-nullable ones at their defaults.
+    /// </summary>
+    /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
+    [Fact]
+    public async Task ParseJsonAsync_ShouldTreatNullOptionalFieldsAsAbsent()
+    {
+        // Arrange
+        var jsonContent = @"
+        {
+            ""sleep"": [
+                {
+                    ""recordDate"": ""2024-01-01T00:00:00Z"",
+                    ""deviceId"": ""device1"",
+                    ""sleepStart"": ""2024-01-01T22:00:00Z"",
+                    ""sleepEnd"": ""2024-01-02T06:00:00Z"",
+                    ""durationMinutes"": 480,
+                    ""deepSleepMinutes"": 90,
+                    ""lightSleepMinutes"": 270,
+                    ""remSleepMinutes"": 60,
+                    ""awakeMinutes"": 60,
+                    ""quality"": null,
+                    ""score"": null
+                }
+            ],
+            ""heartRate"": [
+                {
+                    ""recordDate"": ""2024-01-01T12:00:00Z"",
+                    ""deviceId"": ""device1"",
+                    ""minimumBpm"": 50,
+                    ""maximumBpm"": 120,
+                    ""averageBpm"": 70,
+                    ""measurementCount"": 100,
+                    ""restingBpm"": null,
+                    ""stressLevel"": null
+                }
+            ],
+            ""spO2"": [
+                {
+                    ""recordDate"": ""2024-01-01T03:00:00Z"",
+                    ""deviceId"": ""device1"",
+                    ""minimumPercentage"": 95,
+                    ""maximumPercentage"": 99,
+                    ""averagePercentage"": 97,
+                    ""measurementCount"": 50,
+                    ""restingPercentage"": null,
+                    ""lowSpO2Events"": null
+                }
+            ]
+        }";
+
+        // Act
+        var collection = await _parserService.ParseJsonAsync(jsonContent).ConfigureAwait(false);
+
+        // Assert
+        var sleep = collection.SleepRecords.Should().ContainSingle().Subject;
+        sleep.Score.Should().BeNull();
+        sleep.Quality.Should().Be(SleepQuality.Average);
+
+        var hr = collection.HeartRateRecords.Should().ContainSingle().Subject;
+        hr.RestingBpm.Should().BeNull();
+        hr.StressLevel.Should().BeNull();
+
+        var spo2 = collection.SpO2Records.Should().ContainSingle().Subject;
+        spo2.RestingPercentage.Should().BeNull();
+        spo2.LowSpO2Events.Should().Be(0);
+    }
+
+    /// <summary>
+    /// Tests that activity records are parsed from the <c>activity</c> array and validated.
+    /// Verifies that required and optional activity fields are mapped and that the record is added to <see cref="HealthDataCollection.ActivityRecords"/>.
+    /// </summary>
+    /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>
+    [Fact]
+    public async Task ParseJsonAsync_ShouldParseActivityRecords()
+    {
+        // Arrange
+        var jsonContent = @"
+        {
+            ""activity"": [
+                {
+                    ""recordDate"": ""2024-01-01T00:00:00Z"",
+                    ""deviceId"": ""device1"",
+                    ""activityType"": ""Cycling"",
+                    ""startTime"": ""2024-01-01T07:00:00Z"",
+                    ""endTime"": ""2024-01-01T08:00:00Z"",
+                    ""durationMinutes"": 60,
+                    ""distanceKm"": 10.5,
+                    ""caloriesBurned"": 600,
+                    ""averageSpeedKmh"": 10.5,
+                    ""averageHeartRate"": 140,
+                    ""maximumHeartRate"": 170,
+                    ""elevationGainMeters"": null,
+                    ""description"": ""Morning ride""
+                }
+            ]
+        }";
+
+        // Act
+        var collection = await _parserService.ParseJsonAsync(jsonContent).ConfigureAwait(false);
+
+        // Assert
+        var activity = collection.ActivityRecords.Should().ContainSingle().Subject;
+        activity.DeviceId.Should().Be("device1");
+        activity.ActivityType.Should().Be("Cycling");
+        activity.DurationMinutes.Should().Be(60);
+        activity.DistanceKm.Should().Be(10.5);
+        activity.CaloriesBurned.Should().Be(600);
+        activity.AverageSpeedKmh.Should().Be(10.5);
+        activity.AverageHeartRate.Should().Be(140);
+        activity.MaximumHeartRate.Should().Be(170);
+        activity.ElevationGainMeters.Should().BeNull();
+        activity.Description.Should().Be("Morning ride");
+
+        _mockValidationService.Received(1).ValidateActivityData(Arg.Is<ActivityData>(a => a.ActivityType == "Cycling"));
     }
 
     /// <summary>

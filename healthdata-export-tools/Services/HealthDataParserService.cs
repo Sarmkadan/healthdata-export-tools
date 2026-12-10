@@ -88,6 +88,16 @@ public sealed class HealthDataParserService
                 }
             }
 
+            if (root.TryGetProperty("activity", out var activityArray))
+            {
+                foreach (var activityElement in activityArray.EnumerateArray())
+                {
+                    var activity = ParseActivityDataFromJson(activityElement);
+                    if (_validationService.ValidateActivityData(activity).IsValid)
+                        collection.ActivityRecords.Add(activity);
+                }
+            }
+
             return Task.FromResult(collection);
         }
         catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException or KeyNotFoundException)
@@ -117,14 +127,57 @@ public sealed class HealthDataParserService
             AwakeMinutes     = element.GetProperty("awakeMinutes").GetInt32()
         };
 
-        if (element.TryGetProperty("score", out var score))
+        if (TryGetPresentProperty(element, "score", out var score))
             sleep.Score = score.GetInt32();
 
-        if (element.TryGetProperty("quality", out var quality) &&
-            int.TryParse(quality.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var q))
-            sleep.Quality = (SleepQuality)q;
+        if (TryGetPresentProperty(element, "quality", out var quality) &&
+            TryReadSleepQuality(quality, out var q))
+            sleep.Quality = q;
 
         return sleep;
+    }
+
+    /// <summary>
+    /// Returns true when the property exists and is not JSON null.
+    /// </summary>
+    private static bool TryGetPresentProperty(JsonElement element, string name, out JsonElement value)
+    {
+        if (element.TryGetProperty(name, out value) && value.ValueKind != JsonValueKind.Null)
+            return true;
+
+        value = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Reads a sleep quality given either as a JSON number or as a numeric string.
+    /// Returns false for non-numeric values and for integers that are not defined <see cref="SleepQuality"/> members.
+    /// </summary>
+    private static bool TryReadSleepQuality(JsonElement element, out SleepQuality quality)
+    {
+        quality = default;
+        int value;
+
+        if (element.ValueKind == JsonValueKind.Number)
+        {
+            if (!element.TryGetInt32(out value))
+                return false;
+        }
+        else if (element.ValueKind == JsonValueKind.String)
+        {
+            if (!int.TryParse(element.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+                return false;
+        }
+        else
+        {
+            return false;
+        }
+
+        if (!Enum.IsDefined(typeof(SleepQuality), value))
+            return false;
+
+        quality = (SleepQuality)value;
+        return true;
     }
 
     /// <summary>
@@ -142,10 +195,10 @@ public sealed class HealthDataParserService
             MeasurementCount = element.GetProperty("measurementCount").GetInt32()
         };
 
-        if (element.TryGetProperty("restingBpm", out var resting))
+        if (TryGetPresentProperty(element, "restingBpm", out var resting))
             hr.RestingBpm = resting.GetInt32();
 
-        if (element.TryGetProperty("stressLevel", out var stress))
+        if (TryGetPresentProperty(element, "stressLevel", out var stress))
             hr.StressLevel = stress.GetInt32();
 
         return hr;
@@ -175,10 +228,10 @@ public sealed class HealthDataParserService
             MeasurementCount  = countProp.GetInt32()
         };
 
-        if (element.TryGetProperty("restingPercentage", out var resting))
+        if (TryGetPresentProperty(element, "restingPercentage", out var resting))
             spo2.RestingPercentage = resting.GetInt32();
 
-        if (element.TryGetProperty("lowSpO2Events", out var events))
+        if (TryGetPresentProperty(element, "lowSpO2Events", out var events))
             spo2.LowSpO2Events = events.GetInt32();
 
         return spo2;
@@ -202,6 +255,56 @@ public sealed class HealthDataParserService
 
         steps.UpdateGoalAchievement();
         return steps;
+    }
+
+    /// <summary>
+    /// Parse activity data from JSON element
+    /// </summary>
+    private ActivityData ParseActivityDataFromJson(JsonElement element)
+    {
+        var activity = new ActivityData
+        {
+            RecordDate      = element.GetProperty("recordDate").GetDateTime(),
+            DeviceId        = element.GetProperty("deviceId").GetString() ?? "",
+            ActivityType    = element.GetProperty("activityType").GetString() ?? "",
+            StartTime       = element.GetProperty("startTime").GetDateTime(),
+            EndTime         = element.GetProperty("endTime").GetDateTime(),
+            DurationMinutes = element.GetProperty("durationMinutes").GetInt32(),
+            DistanceKm      = element.GetProperty("distanceKm").GetDouble(),
+            CaloriesBurned  = element.GetProperty("caloriesBurned").GetInt32()
+        };
+
+        if (TryGetPresentProperty(element, "averagePaceMinPerKm", out var pace))
+            activity.AveragePaceMinPerKm = pace.GetDouble();
+
+        if (TryGetPresentProperty(element, "averageSpeedKmh", out var avgSpeed))
+            activity.AverageSpeedKmh = avgSpeed.GetDouble();
+
+        if (TryGetPresentProperty(element, "maximumSpeedKmh", out var maxSpeed))
+            activity.MaximumSpeedKmh = maxSpeed.GetDouble();
+
+        if (TryGetPresentProperty(element, "averageHeartRate", out var avgHr))
+            activity.AverageHeartRate = avgHr.GetInt32();
+
+        if (TryGetPresentProperty(element, "maximumHeartRate", out var maxHr))
+            activity.MaximumHeartRate = maxHr.GetInt32();
+
+        if (TryGetPresentProperty(element, "elevationGainMeters", out var gain))
+            activity.ElevationGainMeters = gain.GetInt32();
+
+        if (TryGetPresentProperty(element, "elevationLossMeters", out var loss))
+            activity.ElevationLossMeters = loss.GetInt32();
+
+        if (TryGetPresentProperty(element, "intensityLevel", out var intensity))
+            activity.IntensityLevel = intensity.GetInt32();
+
+        if (TryGetPresentProperty(element, "rating", out var rating))
+            activity.Rating = rating.GetDouble();
+
+        if (TryGetPresentProperty(element, "description", out var description))
+            activity.Description = description.GetString();
+
+        return activity;
     }
 
     /// <summary>
