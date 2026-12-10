@@ -34,9 +34,11 @@ public sealed class RateLimiter
     /// Try to acquire tokens for an operation
     /// Returns true if operation is allowed, false if rate limit exceeded
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="tokensRequired"/> is zero or negative.</exception>
     public bool TryAcquire(string identifier, int tokensRequired = 1)
     {
         ArgumentNullException.ThrowIfNull(identifier);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tokensRequired);
 
         if (string.IsNullOrEmpty(identifier))
             return false;
@@ -58,12 +60,9 @@ public sealed class RateLimiter
                 }
             }
 
-            // TokenBucket methods are now thread‑safe, so we can call them without additional locking here.
-            bucket.Refill();
-
-            if (bucket.HasTokens(tokensRequired))
+            // TryConsume refills and consumes under a single bucket lock, so concurrent callers cannot both spend the same tokens.
+            if (bucket.TryConsume(tokensRequired))
             {
-                bucket.ConsumeTokens(tokensRequired);
                 _logger.LogDebug(
                     "Rate limit acquired for {Identifier}: {Tokens} tokens (remaining: {Remaining})",
                     identifier, tokensRequired, bucket.CurrentTokens);
@@ -84,9 +83,19 @@ public sealed class RateLimiter
     /// <summary>
     /// Acquire tokens asynchronously, waiting if necessary
     /// </summary>
-    public async Task AcquireAsync(string identifier, int tokensRequired = 1, TimeSpan? maxWait = null)
+    /// <param name="maxWait">Maximum time to wait before giving up. Defaults to 30 seconds.</param>
+    /// <param name="cancellationToken">Cancels the wait; throws <see cref="OperationCanceledException"/>.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="tokensRequired"/> is zero, negative, or greater than the default capacity (it could never be granted).</exception>
+    /// <exception cref="InvalidOperationException">The tokens were not granted within <paramref name="maxWait"/>.</exception>
+    public async Task AcquireAsync(
+        string identifier,
+        int tokensRequired = 1,
+        TimeSpan? maxWait = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(identifier);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tokensRequired);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(tokensRequired, _defaultCapacity);
 
         maxWait ??= TimeSpan.FromSeconds(30);
         var deadline = DateTime.UtcNow.Add(maxWait.Value);
@@ -96,7 +105,7 @@ public sealed class RateLimiter
             if (TryAcquire(identifier, tokensRequired))
                 return;
 
-            await Task.Delay(100).ConfigureAwait(false); // Wait before retrying
+            await Task.Delay(100, cancellationToken).ConfigureAwait(false); // Wait before retrying
         }
 
         throw new InvalidOperationException($"Rate limit timeout for {identifier}");
@@ -219,12 +228,18 @@ public sealed class RateLimiter
             // but we still acquire the lock to guarantee visibility.
             GetCurrentTokens() >= required;
 
-        // Consumes tokens under lock to ensure atomic decrement.
-        public void ConsumeTokens(int amount)
+        // Refills and consumes under one lock: the check and the decrement are atomic, so tokens never go negative.
+        public bool TryConsume(int amount)
         {
             lock (_sync)
             {
+                Refill();
+
+                if (CurrentTokens < amount)
+                    return false;
+
                 CurrentTokens -= amount;
+                return true;
             }
         }
 
