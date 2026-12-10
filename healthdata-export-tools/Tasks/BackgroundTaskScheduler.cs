@@ -9,12 +9,16 @@ namespace HealthDataExportTools.Tasks;
 /// <summary>
 /// Background task scheduler for deferred and recurring operations
 /// </summary>
-public sealed class BackgroundTaskScheduler
+public sealed class BackgroundTaskScheduler : IDisposable
 {
+    // Task.Delay rejects delays above Int32.MaxValue milliseconds (~24.8 days).
+    private static readonly TimeSpan MaxSingleDelay = TimeSpan.FromMilliseconds(int.MaxValue);
+
     private readonly Dictionary<string, ScheduledTask> _scheduledTasks;
     private readonly ReaderWriterLockSlim _tasksLock;
     private readonly ILogger<BackgroundTaskScheduler> _logger;
     private readonly List<Task> _runningTasks;
+    private bool _disposed;
 
     public BackgroundTaskScheduler(ILogger<BackgroundTaskScheduler> logger)
     {
@@ -27,53 +31,78 @@ public sealed class BackgroundTaskScheduler
     /// <summary>
     /// Schedule a task to run once at a specific time
     /// </summary>
+    /// <remarks>
+    /// A <paramref name="executeAt"/> with <see cref="DateTimeKind.Local"/> is converted to UTC using the
+    /// machine time zone. <see cref="DateTimeKind.Utc"/> and <see cref="DateTimeKind.Unspecified"/> values are
+    /// both interpreted as UTC. A time that is already in the past runs immediately.
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">The scheduler has been disposed.</exception>
     public string ScheduleOnce(string taskName, Func<Task> action, DateTime executeAt)
     {
         if (string.IsNullOrEmpty(taskName))
             throw new ArgumentException("Task name cannot be empty", nameof(taskName));
 
         var taskId = Guid.NewGuid().ToString();
+        var executeAtUtc = executeAt.Kind == DateTimeKind.Local ? executeAt.ToUniversalTime() : executeAt;
+        var cancellation = new CancellationTokenSource();
+        TimeSpan delay;
 
         _tasksLock.EnterWriteLock();
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
             var scheduledTask = new ScheduledTask
             {
                 Id = taskId,
                 Name = taskName,
                 ExecuteAt = executeAt,
                 IsRecurring = false,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = DateTime.UtcNow,
+                Cancellation = cancellation
             };
 
             _scheduledTasks[taskId] = scheduledTask;
 
             // Calculate delay and schedule execution
-            var delay = executeAt - DateTime.UtcNow;
-            if (delay.TotalMilliseconds > 0)
-            {
-                _ = Task.Delay(delay).ContinueWith(async _ =>
-                {
-                    await ExecuteTaskAsync(taskId, action).ConfigureAwait(false);
-                });
-            }
-            else
-            {
-                _ = ExecuteTaskAsync(taskId, action);
-            }
-
+            delay = executeAtUtc - DateTime.UtcNow;
             _logger.LogInformation("Task scheduled once: {TaskName} at {ExecuteAt}", taskName, executeAt);
-            return taskId;
         }
         finally
         {
             _tasksLock.ExitWriteLock();
+        }
+
+        // Start outside the write lock: ExecuteTaskAsync takes the lock itself.
+        if (delay > TimeSpan.Zero)
+            _ = RunOnceAfterDelayAsync();
+        else
+            _ = ExecuteTaskAsync(taskId, action);
+
+        return taskId;
+
+        async Task RunOnceAfterDelayAsync()
+        {
+            try
+            {
+                await DelayAsync(delay, cancellation.Token).ConfigureAwait(false);
+                await ExecuteTaskAsync(taskId, action).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                // Cancelled before it was due; nothing to execute.
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Scheduled task loop failed: {TaskId}", taskId);
+            }
         }
     }
 
     /// <summary>
     /// Schedule a recurring task
     /// </summary>
+    /// <exception cref="ObjectDisposedException">The scheduler has been disposed.</exception>
     public string ScheduleRecurring(
         string taskName,
         Func<Task> action,
@@ -87,69 +116,113 @@ public sealed class BackgroundTaskScheduler
             throw new ArgumentException("Interval must be positive", nameof(interval));
 
         var taskId = Guid.NewGuid().ToString();
-        initialDelay ??= interval;
+        var firstDelay = initialDelay ?? interval;
+        var cancellation = new CancellationTokenSource();
 
         _tasksLock.EnterWriteLock();
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
             var scheduledTask = new ScheduledTask
             {
                 Id = taskId,
                 Name = taskName,
                 Interval = interval,
                 IsRecurring = true,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = DateTime.UtcNow,
+                Cancellation = cancellation
             };
 
             _scheduledTasks[taskId] = scheduledTask;
 
-            // Start recurring execution
-            _ = Task.Delay(initialDelay.Value).ContinueWith(async _ =>
-            {
-                while (true)
-                {
-                    _tasksLock.EnterReadLock();
-                    var taskStillExists = _scheduledTasks.ContainsKey(taskId);
-                    _tasksLock.ExitReadLock();
-
-                    if (!taskStillExists)
-                        break;
-
-                    await ExecuteTaskAsync(taskId, action).ConfigureAwait(false);
-                    await Task.Delay(interval).ConfigureAwait(false);
-                }
-            });
-
             _logger.LogInformation("Recurring task scheduled: {TaskName} every {Interval}",
                 taskName, interval);
-
-            return taskId;
         }
         finally
         {
             _tasksLock.ExitWriteLock();
+        }
+
+        _ = RunRecurringAsync();
+        return taskId;
+
+        async Task RunRecurringAsync()
+        {
+            try
+            {
+                await DelayAsync(firstDelay, cancellation.Token).ConfigureAwait(false);
+
+                while (!cancellation.IsCancellationRequested)
+                {
+                    await ExecuteTaskAsync(taskId, action).ConfigureAwait(false);
+                    await DelayAsync(interval, cancellation.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                // CancelTask or Dispose stopped the loop.
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Recurring task loop failed: {TaskId}", taskId);
+            }
         }
     }
 
     /// <summary>
-    /// Cancel a scheduled task
+    /// Cancel a scheduled task. A recurring task does not run again after this returns;
+    /// an execution already in progress is allowed to finish.
     /// </summary>
+    /// <returns><see langword="true"/> if the task was found and cancelled; otherwise <see langword="false"/>.</returns>
     public bool CancelTask(string taskId)
     {
+        CancellationTokenSource cancellation;
+
         _tasksLock.EnterWriteLock();
         try
         {
-            if (_scheduledTasks.Remove(taskId))
-            {
-                _logger.LogInformation("Task cancelled: {TaskId}", taskId);
-                return true;
-            }
-            return false;
+            if (!_scheduledTasks.Remove(taskId, out var task))
+                return false;
+
+            cancellation = task.Cancellation;
+            _logger.LogInformation("Task cancelled: {TaskId}", taskId);
         }
         finally
         {
             _tasksLock.ExitWriteLock();
         }
+
+        // Cancel outside the lock: continuations of the cancelled delay may run synchronously.
+        cancellation.Cancel();
+        return true;
+    }
+
+    /// <summary>
+    /// Cancels all scheduled tasks and stops their loops. Tasks already executing are not interrupted.
+    /// Scheduling after disposal throws <see cref="ObjectDisposedException"/>. Calling this more than once has no effect.
+    /// </summary>
+    public void Dispose()
+    {
+        List<CancellationTokenSource> cancellations;
+
+        _tasksLock.EnterWriteLock();
+        try
+        {
+            if (_disposed)
+                return;
+
+            _disposed = true;
+            cancellations = _scheduledTasks.Values.Select(t => t.Cancellation).ToList();
+            _scheduledTasks.Clear();
+        }
+        finally
+        {
+            _tasksLock.ExitWriteLock();
+        }
+
+        foreach (var cancellation in cancellations)
+            cancellation.Cancel();
     }
 
     /// <summary>
@@ -226,6 +299,21 @@ public sealed class BackgroundTaskScheduler
             _logger.LogError(ex, "Error executing task: {TaskId}", taskId);
         }
     }
+
+    /// <summary>
+    /// Waits for <paramref name="delay"/>, splitting it into chunks that Task.Delay accepts.
+    /// </summary>
+    private static async Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        var remaining = delay;
+        while (remaining > MaxSingleDelay)
+        {
+            await Task.Delay(MaxSingleDelay, cancellationToken).ConfigureAwait(false);
+            remaining -= MaxSingleDelay;
+        }
+
+        await Task.Delay(remaining, cancellationToken).ConfigureAwait(false);
+    }
 }
 
 /// <summary>
@@ -242,6 +330,11 @@ public sealed class ScheduledTask
     public DateTime? LastExecutedAt { get; set; }
     public DateTime? LastCompletedAt { get; set; }
     public int ExecutionCount { get; set; }
+
+    /// <summary>
+    /// Cancels the delay and loop of this task; owned by <see cref="BackgroundTaskScheduler"/>.
+    /// </summary>
+    internal CancellationTokenSource Cancellation { get; init; } = new();
 
     public bool IsPending => !LastExecutedAt.HasValue;
     public bool IsRunning => LastExecutedAt.HasValue && !LastCompletedAt.HasValue;
