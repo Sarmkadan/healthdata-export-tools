@@ -100,45 +100,56 @@ public sealed class WebhookService
     /// <summary>
     /// Trigger webhooks for a specific event
     /// </summary>
-    public async Task TriggerWebhooksAsync(string eventType, object payload)
+    /// <param name="eventType">Matched case-insensitively against the event type of each registered webhook</param>
+    /// <param name="payload">Serialized into the <c>payload</c> field of the request body</param>
+    /// <param name="cancellationToken">Cancels pending HTTP calls and retry back-off delays. Cancellation is rethrown as <see cref="OperationCanceledException"/>.</param>
+    public async Task TriggerWebhooksAsync(string eventType, object payload, CancellationToken cancellationToken = default)
     {
+        // Snapshot the applicable webhooks under the lock, then release it before any awaits.
+        // ReaderWriterLockSlim has thread affinity and must not be held across await points,
+        // and holding it would block RegisterWebhook/UnregisterWebhook for the whole retry window.
+        List<Webhook> applicableWebhooks;
         _webhooksLock.EnterReadLock();
         try
         {
-            var applicableWebhooks = _registeredWebhooks
+            applicableWebhooks = _registeredWebhooks
                 .Where(w => w.IsActive && w.EventType.Equals(eventType, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-
-            if (applicableWebhooks.Count == 0)
-            {
-                _logger.LogDebug("No webhooks registered for event: {EventType}", eventType);
-                return;
-            }
-
-            _logger.LogInformation("Triggering {Count} webhooks for event: {EventType}",
-                applicableWebhooks.Count, eventType);
-
-            var tasks = applicableWebhooks.Select(wh => InvokeWebhookAsync(wh, eventType, payload)).ToList();
-
-            try
-            {
-                await Task.WhenAll(tasks).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error triggering webhooks");
-            }
         }
         finally
         {
             _webhooksLock.ExitReadLock();
+        }
+
+        if (applicableWebhooks.Count == 0)
+        {
+            _logger.LogDebug("No webhooks registered for event: {EventType}", eventType);
+            return;
+        }
+
+        _logger.LogInformation("Triggering {Count} webhooks for event: {EventType}",
+            applicableWebhooks.Count, eventType);
+
+        var tasks = applicableWebhooks.Select(wh => InvokeWebhookAsync(wh, eventType, payload, cancellationToken)).ToList();
+
+        try
+        {
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error triggering webhooks");
         }
     }
 
     /// <summary>
     /// Invoke a single webhook
     /// </summary>
-    private async Task InvokeWebhookAsync(Webhook webhook, string eventType, object payload)
+    private async Task InvokeWebhookAsync(Webhook webhook, string eventType, object payload, CancellationToken cancellationToken)
     {
         int attempt = 0;
         while (true)
@@ -158,25 +169,29 @@ public sealed class WebhookService
 
                 _logger.LogDebug("Invoking webhook: {Url} for event: {EventType}", webhook.Url, eventType);
 
-                var response = await _httpClient.PostAsync(webhook.Url, content).ConfigureAwait(false);
+                using var response = await _httpClient.PostAsync(webhook.Url, content, cancellationToken).ConfigureAwait(false);
 
                 if (response.IsSuccessStatusCode)
                 {
                     webhook.LastInvokedAt = DateTime.UtcNow;
-                    webhook.SuccessCount++;
+                    webhook.RecordSuccess();
                     _logger.LogDebug("Webhook invoked successfully: {Url}", webhook.Url);
                     return;
                 }
                 else
                 {
-                    webhook.FailureCount++;
+                    webhook.RecordFailure();
                     _logger.LogWarning("Webhook invocation failed with status {Status}: {Url}",
                         response.StatusCode, webhook.Url);
                 }
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
-                webhook.FailureCount++;
+                webhook.RecordFailure();
                 _logger.LogError(ex, "Error invoking webhook: {Url}", webhook.Url);
             }
 
@@ -190,7 +205,7 @@ public sealed class WebhookService
 
             // Simple exponential back‑off based on attempt count
             var delay = TimeSpan.FromSeconds(Math.Pow(2, attempt));
-            await Task.Delay(delay).ConfigureAwait(false);
+            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -246,8 +261,31 @@ public sealed class Webhook
     public bool IsActive { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? LastInvokedAt { get; set; }
-    public int SuccessCount { get; set; }
-    public int FailureCount { get; set; }
+
+    private int _successCount;
+    private int _failureCount;
+
+    /// <summary>
+    /// Number of successful invocations. Safe to read while invocations are in flight.
+    /// </summary>
+    public int SuccessCount
+    {
+        get => Volatile.Read(ref _successCount);
+        set => Volatile.Write(ref _successCount, value);
+    }
+
+    /// <summary>
+    /// Number of failed invocations (non-success status or exception). Safe to read while invocations are in flight.
+    /// </summary>
+    public int FailureCount
+    {
+        get => Volatile.Read(ref _failureCount);
+        set => Volatile.Write(ref _failureCount, value);
+    }
+
+    internal void RecordSuccess() => Interlocked.Increment(ref _successCount);
+
+    internal void RecordFailure() => Interlocked.Increment(ref _failureCount);
 }
 
 /// <summary>
