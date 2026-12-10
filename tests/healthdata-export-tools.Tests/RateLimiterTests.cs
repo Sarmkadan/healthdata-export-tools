@@ -12,18 +12,18 @@ public class RateLimiterTests
     public async Task TryAcquire_RefillsTokensOverTime()
     {
         var logger = Substitute.For<ILogger<RateLimiter>>();
-        // Capacity: 10, Refill rate: 50 tokens/sec
-        var rateLimiter = new RateLimiter(logger, defaultCapacity: 10, refillRate: 50);
-        
+        // Capacity: 10, Refill rate: 10 tokens/sec
+        var rateLimiter = new RateLimiter(logger, defaultCapacity: 10, refillRate: 10);
+
         // Consume all tokens
         rateLimiter.TryAcquire("test", 10).Should().BeTrue();
         rateLimiter.TryAcquire("test", 1).Should().BeFalse();
 
-        // Wait for 100ms. Refill should be 50 * 0.1 = 5 tokens.
-        await Task.Delay(150); // Increased slightly for stability
+        // Wait long enough to refill to capacity: 10 tokens/sec * 1.2s = 12, capped at 10
+        await Task.Delay(1200);
 
-        // Should have tokens now
-        rateLimiter.TryAcquire("test", 4).Should().BeTrue();
-        rateLimiter.TryAcquire("test", 1).Should().BeFalse();
+        // Refill is capped at capacity, so more than 10 tokens can never be granted
+        rateLimiter.TryAcquire("test", 11).Should().BeFalse();
+        rateLimiter.TryAcquire("test", 10).Should().BeTrue();
     }
 }

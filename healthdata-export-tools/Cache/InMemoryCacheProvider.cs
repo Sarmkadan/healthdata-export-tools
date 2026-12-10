@@ -54,10 +54,10 @@ public sealed class InMemoryCacheProvider : ICacheProvider
     /// <typeparam name="T">Type of value to retrieve</typeparam>
     /// <param name="key">Cache key</param>
     /// <returns>Cached value or null if not found or expired</returns>
-    /// <exception cref="ArgumentException">Thrown when key is null or empty</exception>
+    /// <exception cref="ArgumentException">Thrown when key is null, empty or whitespace-only</exception>
     public Task<T?> GetAsync<T>(string key)
     {
-        ArgumentException.ThrowIfNullOrEmpty(key, nameof(key));
+        ArgumentException.ThrowIfNullOrWhiteSpace(key, nameof(key));
 
         if (_cache.TryGetValue(key, out var entry))
         {
@@ -148,10 +148,10 @@ public sealed class InMemoryCacheProvider : ICacheProvider
     /// <param name="value">Value to store</param>
     /// <param name="expiration">Optional expiration time span</param>
     /// <returns>Task representing the async operation</returns>
-    /// <exception cref="ArgumentException">Thrown when key is null or empty</exception>
+    /// <exception cref="ArgumentException">Thrown when key is null, empty or whitespace-only</exception>
     public Task SetAsync<T>(string key, T value, TimeSpan? expiration = null)
     {
-        ArgumentException.ThrowIfNullOrEmpty(key, nameof(key));
+        ArgumentException.ThrowIfNullOrWhiteSpace(key, nameof(key));
 
         var expiresAt = expiration.HasValue
             ? DateTime.UtcNow.Add(expiration.Value)
@@ -242,6 +242,8 @@ public sealed class InMemoryCacheProvider : ICacheProvider
         var count = _cache.Count;
         _cache.Clear();
         _keyLocks.Clear();
+        Interlocked.Exchange(ref _hitCount, 0);
+        Interlocked.Exchange(ref _missCount, 0);
 
         _logger.LogInformation("Cache cleared. Removed {Count} entries", count);
         return Task.CompletedTask;
@@ -389,6 +391,7 @@ public sealed class InMemoryCacheProvider : ICacheProvider
             }
         }
         _keyLocks.Clear();
+        _cache.Clear();
     }
 
     /// <summary>

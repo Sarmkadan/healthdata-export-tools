@@ -259,7 +259,7 @@ public class InMemoryCacheProviderConcurrencyTests
         // Assert
         exceptionCount.Should().Be(0, "no exceptions should occur under high concurrency");
         var stats = await _sut.GetStatsAsync();
-        stats.ItemCount.Should().BeLessThanOrEqualTo(10, "should only have 10 unique keys");
+        stats.ItemCount.Should().Be(threadCount * 10, "each thread writes 10 distinct keys");
     }
 
     [Fact]
