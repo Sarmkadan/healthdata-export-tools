@@ -219,13 +219,14 @@ public sealed class RetryHandler
                 _logger.LogDebug("Executing operation: {Operation} (attempt {Attempt}/{MaxAttempts})",
                     operationName, attempt + 1, _options.MaxRetries + 1);
 
-                return await operation().ConfigureAwait(false);
+                T result = await operation().ConfigureAwait(false);
+                RecordSuccess();
+                return result;
             }
             catch (Exception ex) when (ShouldRetry(ex, requestUri, requestMethod))
             {
                 attempt++;
-                _consecutiveFailures++;
-                _lastFailureTime = DateTimeOffset.UtcNow;
+                RecordFailure();
 
                 if (attempt > _options.MaxRetries)
                 {
@@ -285,13 +286,14 @@ public sealed class RetryHandler
                 _logger.LogDebug("Executing operation: {Operation} (attempt {Attempt}/{MaxAttempts})",
                     operationName, attempt + 1, _options.MaxRetries + 1);
 
-                return operation();
+                T result = operation();
+                RecordSuccess();
+                return result;
             }
             catch (Exception ex) when (ShouldRetry(ex, requestUri, requestMethod))
             {
                 attempt++;
-                _consecutiveFailures++;
-                _lastFailureTime = DateTimeOffset.UtcNow;
+                RecordFailure();
 
                 if (attempt > _options.MaxRetries)
                 {
@@ -396,8 +398,11 @@ public sealed class RetryHandler
                         _circuitBreakerState = CircuitBreakerState.HalfOpen;
                         _consecutiveSuccesses = 0;
                         _logger.LogInformation("Circuit breaker transitioned from OPEN to HALF-OPEN state");
+                        break;
                     }
-                    break;
+                    throw new InvalidOperationException(
+                        $"Circuit breaker is OPEN after {_consecutiveFailures} consecutive failures. " +
+                        $"Wait until {_lastFailureTime.AddMilliseconds(_options.CircuitBreakerMaxBackoffMs):O}");
 
                 case CircuitBreakerState.HalfOpen:
                     // In half-open state, only allow one attempt at a time
@@ -522,21 +527,19 @@ public sealed class RetryHandler
     }
 
     /// <summary>
-    /// Records a successful operation, updating circuit breaker state if applicable.
+    /// Records a successful operation: resets the consecutive failure count and, when half-open,
+    /// closes the circuit once <see cref="RetryHandlerOptions.CircuitBreakerSuccessThreshold"/> successes are reached.
+    /// Counters are updated even when the circuit breaker is disabled; only state transitions are skipped.
     /// </summary>
     private void RecordSuccess()
     {
-        if (!_options.CircuitBreakerEnabled)
-        {
-            return;
-        }
-
         lock (_circuitBreakerLock)
         {
             _consecutiveFailures = 0;
             _consecutiveSuccesses++;
 
-            if (_circuitBreakerState == CircuitBreakerState.HalfOpen &&
+            if (_options.CircuitBreakerEnabled &&
+                _circuitBreakerState == CircuitBreakerState.HalfOpen &&
                 _consecutiveSuccesses >= _options.CircuitBreakerSuccessThreshold)
             {
                 _circuitBreakerState = CircuitBreakerState.Closed;
@@ -546,20 +549,23 @@ public sealed class RetryHandler
     }
 
     /// <summary>
-    /// Records a failure, updating circuit breaker state if applicable.
+    /// Records a failed attempt that is classified as transient (retryable). Increments the consecutive failure
+    /// count and timestamps the failure; when closed and the count reaches
+    /// <see cref="RetryHandlerOptions.CircuitBreakerFailureThreshold"/>, the circuit opens.
+    /// Every such attempt counts, including the last one before the handler gives up.
+    /// Non-retryable failures (e.g. 4xx other than 408/429, cancellation) are not recorded so that
+    /// caller errors cannot trip the breaker.
     /// </summary>
     private void RecordFailure()
     {
-        if (!_options.CircuitBreakerEnabled)
-        {
-            return;
-        }
-
         lock (_circuitBreakerLock)
         {
+            _consecutiveFailures++;
             _consecutiveSuccesses = 0;
+            _lastFailureTime = DateTimeOffset.UtcNow;
 
-            if (_circuitBreakerState == CircuitBreakerState.Closed &&
+            if (_options.CircuitBreakerEnabled &&
+                _circuitBreakerState == CircuitBreakerState.Closed &&
                 _consecutiveFailures >= _options.CircuitBreakerFailureThreshold)
             {
                 _circuitBreakerState = CircuitBreakerState.Open;
