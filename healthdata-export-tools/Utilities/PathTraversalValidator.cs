@@ -12,8 +12,8 @@ namespace HealthDataExportTools.Utilities;
 
 /// <summary>
 /// Provides validation for file paths to prevent path traversal attacks.
-/// Ensures that file paths stay within expected directories and do not contain
-/// traversal sequences like '../' or './' that could escape intended boundaries.
+/// Ensures that file paths stay within expected directories. Paths without a base directory
+/// may not contain '..' segments; with a base directory, the fully resolved path must lie inside it.
 /// </summary>
 public static class PathTraversalValidator
 {
@@ -40,14 +40,23 @@ public static class PathTraversalValidator
         // Normalize path separators
         var normalizedPath = path.Replace('\\', Path.DirectorySeparatorChar);
 
-        // Check for path traversal sequences
-        if (normalizedPath.Contains("..") ||
-            normalizedPath.Contains("./") ||
-            normalizedPath.Contains("%2e") ||  // URL-encoded ..
-            normalizedPath.Contains("%2f"))   // URL-encoded /
+        // Reject URL-encoded dots and separators regardless of case (%2E%2E, %2e%2e, ...)
+        if (normalizedPath.Contains("%2e", StringComparison.OrdinalIgnoreCase) ||
+            normalizedPath.Contains("%2f", StringComparison.OrdinalIgnoreCase))
         {
             throw new PathTraversalException(
-                "Path contains traversal sequences (../ or ./) which are not allowed.",
+                "Path contains URL-encoded traversal sequences which are not allowed.",
+                path);
+        }
+
+        // Without a base directory there is nothing to resolve against, so reject literal '..' segments.
+        // Names that merely contain dots ("a..b.csv") or a leading "./" are allowed.
+        // With a base directory, the resolved-path check below is the decision.
+        if (baseDirectory == null &&
+            normalizedPath.Split('/', '\\').Any(segment => segment == ".."))
+        {
+            throw new PathTraversalException(
+                "Path contains '..' segments which are not allowed.",
                 path);
         }
 
@@ -83,13 +92,22 @@ public static class PathTraversalValidator
                     ex);
             }
 
-            // Ensure base directory ends with directory separator for proper comparison
-            if (!absoluteBaseDirectory.EndsWith(Path.DirectorySeparatorChar.ToString()))
+            // Path.GetRelativePath compares case-sensitively on Linux/macOS and case-insensitively on
+            // Windows, matching the file system. A result that climbs out of the base (".." segment)
+            // or is rooted (different drive on Windows) means the path escapes the base directory.
+            // Sibling prefixes such as "/base-evil" are caught because they resolve to "../base-evil".
+            var relativePath = Path.GetRelativePath(absoluteBaseDirectory, absolutePath);
+            var parentPrefix = ".." + Path.DirectorySeparatorChar;
+            if (Path.IsPathRooted(relativePath) ||
+                relativePath == ".." ||
+                relativePath.StartsWith(parentPrefix, StringComparison.Ordinal))
             {
-                absoluteBaseDirectory += Path.DirectorySeparatorChar;
+                throw new PathTraversalException(
+                    $"Path '{path}' resolves to '{absolutePath}' which is outside the allowed directory '{baseDirectory}'.",
+                    path);
             }
 
-            // Ensure path ends with directory separator for proper comparison
+            // Ensure path ends with directory separator when it denotes a directory
             if (!absolutePath.EndsWith(Path.DirectorySeparatorChar.ToString()))
             {
                 // If path is a directory, add separator
@@ -97,14 +115,6 @@ public static class PathTraversalValidator
                 {
                     absolutePath += Path.DirectorySeparatorChar;
                 }
-            }
-
-            // Check if path is within base directory
-            if (!absolutePath.StartsWith(absoluteBaseDirectory, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new PathTraversalException(
-                    $"Path '{path}' resolves to '{absolutePath}' which is outside the allowed directory '{baseDirectory}'.",
-                    path);
             }
         }
 
