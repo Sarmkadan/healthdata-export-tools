@@ -87,6 +87,26 @@ public sealed class CommandHandler
 
             _logger.LogInformation("Successfully parsed {Count} health records", healthDataRecords.Count);
 
+            return await ExportRecordsAsync(healthDataRecords, options).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Export command failed");
+            return 1;
+        }
+    }
+
+    /// <summary>
+    /// Filter, validate, export and analyze already-parsed health records.
+    /// Per-format export failures are logged and do not change the result.
+    /// </summary>
+    /// <param name="healthDataRecords">Records to export; not modified.</param>
+    /// <param name="options">CLI options controlling filters, formats and output locations.</param>
+    /// <returns>0 when the run finished, 1 when an unexpected error escaped the run.</returns>
+    internal async Task<int> ExportRecordsAsync(List<HealthDataRecord> healthDataRecords, CliOptions options)
+    {
+        try
+        {
             // Apply filters if specified
             var filteredRecords = ApplyFilters(healthDataRecords, options);
 
